@@ -1,73 +1,102 @@
-# React + TypeScript + Vite
+# Workout Tracker
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A fully-featured workout tracking web app built with React, TypeScript, and SQLite (via sql.js for browser-based storage).
 
-Currently, two official plugins are available:
+## Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+- **Dashboard** - Overview of workout stats, recent sessions, and personal bests
+- **Workout Logging** - Start workouts, add exercises, log sets (weight, reps, rest)
+- **Exercise Library** - Browse 50+ exercises with search and filters
+- **Progress Tracking** - Visualize strength gains over time with charts
+- **Active Workout Persistence** - Your workout is saved even if you close the browser
+- **Offline-First** - All data stored locally in your browser
 
-## React Compiler
+## Tech Stack
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- **React 18** + **TypeScript** + **Vite**
+- **sql.js** - SQLite compiled to WebAssembly for in-browser database
+- **Tailwind CSS v4** - Utility-first styling
+- **shadcn/ui** - Reusable UI components
+- **Zustand** - State management
+- **React Router v6** - Navigation
+- **date-fns** - Date formatting
 
-## Expanding the ESLint configuration
+## Getting Started
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+```bash
+# Install dependencies
+npm install
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+# Start development server
+npm run dev
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+# Build for production
+npm run build
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+# Preview production build
+npm run preview
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+The app will be available at `http://localhost:5173/`
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## How to Use
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+1. **Start a Workout** - Go to the "Log Workout" tab and click "Start New Workout"
+2. **Add Exercises** - Select exercises from the dropdown and add them to your workout
+3. **Log Sets** - Enter weight, reps, and rest time for each set
+4. **Complete Workout** - Click the "Complete" button when finished
+5. **View Progress** - Check the "Progress" tab to see your strength gains over time
+
+## Data Management
+
+All data is stored locally in your browser using:
+- **localStorage** - For the SQLite database file
+- **sql.js** - For database operations
+
+### Reset All Data
+
+To clear all workout data, scroll to the bottom of any page and click **"Reset All Data"**. This will:
+- Clear all workouts from the database
+- Reset all statistics
+- Remove exercise history
+
+⚠️ **This action cannot be undone!**
+
+## Project Structure
+
 ```
+src/
+├── components/
+│   └── ui/           # shadcn/ui components
+├── db/
+│   ├── schema.sql    # Database schema
+│   ├── init.ts       # Database initialization
+│   └── queries.ts    # Database queries
+├── lib/
+│   ├── store.ts      # Zustand state store
+│   └── utils.ts      # Utility functions
+├── pages/
+│   └── MainApp.tsx   # Main app with tabs
+└── types/
+    └── index.ts      # TypeScript types
+```
+
+## Database Schema
+
+```sql
+-- Exercises library
+exercises (id, name, category, muscle_group, equipment, instructions)
+
+-- Workout sessions
+workout_sessions (id, started_at, completed_at, notes)
+
+-- Exercises in a workout
+workout_exercises (id, session_id, exercise_id, order_index)
+
+-- Individual sets
+sets (id, workout_exercise_id, set_number, weight, reps, duration, distance, rest_seconds, completed)
+```
+
+## License
+
+MIT
