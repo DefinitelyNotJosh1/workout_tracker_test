@@ -133,13 +133,15 @@ export function deleteExercise(db: any, id: number): void {
 }
 
 // Workout Sessions
-export function createWorkoutSession(db: any): WorkoutSession {
-  const stmt = db.prepare("INSERT INTO workout_sessions (started_at) VALUES (datetime('now'))");
+export function createWorkoutSession(db: any, startedAt?: string): WorkoutSession {
+  const startTime = startedAt || new Date().toISOString();
+  const stmt = db.prepare("INSERT INTO workout_sessions (started_at) VALUES (?)");
+  stmt.bind([startTime]);
   stmt.step();
   stmt.free();
 
   const id = db.exec("SELECT last_insert_rowid() as id")[0].values[0][0] as number;
-  const sessionStmt = db.prepare("SELECT id, datetime(started_at) || 'Z' as started_at, datetime(completed_at) || 'Z' as completed_at, notes FROM workout_sessions WHERE id = ?");
+  const sessionStmt = db.prepare("SELECT id, started_at, completed_at, notes FROM workout_sessions WHERE id = ?");
   sessionStmt.bind([id]);
   sessionStmt.step();
   const row = sessionStmt.getAsObject() as any;
@@ -150,14 +152,27 @@ export function createWorkoutSession(db: any): WorkoutSession {
   return row as WorkoutSession;
 }
 
+// Helper to ensure date string has 'Z' suffix for UTC
+function ensureUTC(dateString: string | null): string | null {
+  if (!dateString) return null;
+  // If the date doesn't end with 'Z' and doesn't have timezone info, append 'Z'
+  if (!dateString.endsWith('Z') && !dateString.includes('+') && !dateString.includes('T00:00:00')) {
+    return dateString + 'Z';
+  }
+  return dateString;
+}
+
 export function getWorkoutSession(db: any, id: number): WorkoutSession | null {
-  const stmt = db.prepare("SELECT id, datetime(started_at) || 'Z' as started_at, datetime(completed_at) || 'Z' as completed_at, notes FROM workout_sessions WHERE id = ?");
+  const stmt = db.prepare("SELECT id, started_at, completed_at, notes FROM workout_sessions WHERE id = ?");
   stmt.bind([id]);
   if (stmt.step()) {
     const row = stmt.getAsObject() as any;
     if (row.completed_at && row.completed_at.startsWith('null')) {
       row.completed_at = null;
     }
+    // Fix timezone for existing data
+    row.started_at = ensureUTC(row.started_at);
+    row.completed_at = ensureUTC(row.completed_at);
     stmt.free();
     return row as WorkoutSession;
   }
@@ -168,8 +183,8 @@ export function getWorkoutSession(db: any, id: number): WorkoutSession | null {
 export function getRecentWorkoutSessions(db: any, limit: number = 10): WorkoutSession[] {
   const stmt = db.prepare(`
     SELECT id,
-           datetime(started_at) || 'Z' as started_at,
-           datetime(completed_at) || 'Z' as completed_at,
+           started_at,
+           completed_at,
            notes
     FROM workout_sessions
     ORDER BY started_at DESC
@@ -183,6 +198,9 @@ export function getRecentWorkoutSessions(db: any, limit: number = 10): WorkoutSe
     if (row.completed_at && row.completed_at.startsWith('null')) {
       row.completed_at = null;
     }
+    // Fix timezone for existing data
+    row.started_at = ensureUTC(row.started_at);
+    row.completed_at = ensureUTC(row.completed_at);
     results.push(row as WorkoutSession);
   }
   stmt.free();
@@ -192,11 +210,15 @@ export function getRecentWorkoutSessions(db: any, limit: number = 10): WorkoutSe
 export function updateWorkoutSession(
   db: any,
   id: number,
-  updates: Partial<Pick<WorkoutSession, "completed_at" | "notes">>
+  updates: Partial<Pick<WorkoutSession, "started_at" | "completed_at" | "notes">>
 ): void {
   const setClause: string[] = [];
   const params: any[] = [];
 
+  if (updates.started_at !== undefined) {
+    setClause.push("started_at = ?");
+    params.push(updates.started_at);
+  }
   if (updates.completed_at !== undefined) {
     setClause.push("completed_at = ?");
     params.push(updates.completed_at);
@@ -386,6 +408,38 @@ export function updateSet(db: any, id: number, setData: Partial<Omit<Set, "id" |
 export function deleteSet(db: any, id: number): void {
   const stmt = db.prepare("DELETE FROM sets WHERE id = ?");
   stmt.bind([id]);
+  stmt.step();
+  stmt.free();
+}
+
+// Delete all sets for a workout exercise
+export function deleteSetsForWorkoutExercise(db: any, workoutExerciseId: number): void {
+  const stmt = db.prepare("DELETE FROM sets WHERE workout_exercise_id = ?");
+  stmt.bind([workoutExerciseId]);
+  stmt.step();
+  stmt.free();
+}
+
+// Delete all workout exercises and their sets for a session (proper cascade)
+export function deleteAllWorkoutExercisesForSession(db: any, sessionId: number): void {
+  const workoutExercises = db.prepare("SELECT id FROM workout_exercises WHERE session_id = ?");
+  workoutExercises.bind([sessionId]);
+
+  const exerciseIds: number[] = [];
+  while (workoutExercises.step()) {
+    const row = workoutExercises.getAsObject();
+    exerciseIds.push(row.id as number);
+  }
+  workoutExercises.free();
+
+  // Delete sets first, then workout exercises
+  for (const exerciseId of exerciseIds) {
+    deleteSetsForWorkoutExercise(db, exerciseId);
+  }
+
+  // Now delete the workout exercises
+  const stmt = db.prepare("DELETE FROM workout_exercises WHERE session_id = ?");
+  stmt.bind([sessionId]);
   stmt.step();
   stmt.free();
 }

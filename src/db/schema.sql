@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS workout_exercises (
     session_id INTEGER NOT NULL,
     exercise_id INTEGER NOT NULL,
     order_index INTEGER NOT NULL,
-    FOREIGN KEY (session_id) REFERENCES workout_sessions(id),
+    FOREIGN KEY (session_id) REFERENCES workout_sessions(id) ON DELETE CASCADE,
     FOREIGN KEY (exercise_id) REFERENCES exercises(id)
 );
 
@@ -38,5 +38,5 @@ CREATE TABLE IF NOT EXISTS sets (
     distance REAL,
     rest_seconds INTEGER,
     completed BOOLEAN DEFAULT 0,
-    FOREIGN KEY (workout_exercise_id) REFERENCES workout_exercises(id)
+    FOREIGN KEY (workout_exercise_id) REFERENCES workout_exercises(id) ON DELETE CASCADE
 );

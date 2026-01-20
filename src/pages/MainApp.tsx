@@ -11,10 +11,12 @@ import {
   ChevronDown,
   ChevronUp,
   Search,
+  Edit,
 } from "lucide-react";
 import { saveDatabase, resetDatabase } from "../db/init";
 import {
   getRecentWorkoutSessions,
+  getWorkoutSession,
   getWorkoutStats,
   getPersonalBests,
   createWorkoutSession,
@@ -22,6 +24,8 @@ import {
   addExerciseToWorkout,
   addSet,
   deleteWorkoutExercise,
+  deleteWorkoutSession,
+  deleteAllWorkoutExercisesForSession,
   getExerciseProgress,
   getWorkoutExercises,
   getSets,
@@ -33,6 +37,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../co
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Select } from "../components/ui/select";
+import { SearchableSelect } from "../components/ui/searchableSelect";
 import { cn } from "../lib/utils";
 
 export default function MainApp() {
@@ -67,6 +72,13 @@ export default function MainApp() {
   // Workout detail modal state
   const [selectedWorkout, setSelectedWorkout] = useState<any | null>(null);
   const [workoutDetails, setWorkoutDetails] = useState<any>(null);
+  const [isEditingWorkout, setIsEditingWorkout] = useState(false);
+  const [editWorkoutDate, setEditWorkoutDate] = useState("");
+  const [editWorkoutNotes, setEditWorkoutNotes] = useState("");
+  const [editWorkoutDetails, setEditWorkoutDetails] = useState<any>(null);
+  const [editExpandedExercises, setEditExpandedExercises] = useState<Set<number>>(new Set());
+  const [editSelectedExerciseId, setEditSelectedExerciseId] = useState("");
+  const [isEditSaving, setIsEditSaving] = useState(false);
 
   // Reset database function
   const handleResetDatabase = async () => {
@@ -128,6 +140,81 @@ export default function MainApp() {
     const data = getExerciseProgress(db, Number(progressExerciseId), progressPeriod);
     setProgressData(data);
   }, [db, progressExerciseId, progressPeriod]);
+
+  // Auto-save workout edits with debounce
+  useEffect(() => {
+    if (!isEditingWorkout || !selectedWorkout || !editWorkoutDetails) return;
+
+    const timeoutId = setTimeout(async () => {
+      if (!db) return;
+      setIsEditSaving(true);
+
+      try {
+        // Update workout session date and notes
+        let newDate: Date;
+        if (editWorkoutDate && editWorkoutDate.trim()) {
+          newDate = new Date(editWorkoutDate);
+        } else {
+          newDate = new Date(selectedWorkout.started_at);
+        }
+        // Validate date is valid
+        if (isNaN(newDate.getTime())) {
+          throw new Error('Invalid date');
+        }
+        updateWorkoutSession(db, selectedWorkout.id, {
+          started_at: newDate.toISOString(),
+          notes: editWorkoutNotes || null,
+        });
+
+        // Delete all existing workout exercises for this session (with proper cascade)
+        deleteAllWorkoutExercisesForSession(db, selectedWorkout.id);
+
+        // Re-add exercises and sets with new data
+        for (let i = 0; i < editWorkoutDetails.length; i++) {
+          const detail = editWorkoutDetails[i];
+          const addedExercise = addExerciseToWorkout(
+            db,
+            selectedWorkout.id,
+            detail.exercise.id,
+            i
+          );
+
+          for (const setData of detail.sets) {
+            addSet(db, addedExercise.id, setData);
+          }
+        }
+
+        saveDatabase();
+
+        // Reload workout details
+        const workoutExercises = getWorkoutExercises(db, selectedWorkout.id);
+        const details = workoutExercises.map((we: any) => ({
+          id: we.id,
+          exercise: we.exercise,
+          sets: getSets(db, we.id),
+        }));
+        setWorkoutDetails(details);
+
+        // Reload the workout session data
+        const updatedSession = getWorkoutSession(db, selectedWorkout.id);
+        if (updatedSession) {
+          setSelectedWorkout(updatedSession);
+        }
+
+        // Reload dashboard data
+        const workoutStats = getWorkoutStats(db, "month");
+        setStats(workoutStats);
+        const recent = getRecentWorkoutSessions(db, 5);
+        setRecentWorkouts(recent);
+      } catch (error) {
+        console.error("Auto-save failed:", error);
+      } finally {
+        setIsEditSaving(false);
+      }
+    }, 300); // 300ms debounce
+
+    return () => clearTimeout(timeoutId);
+  }, [isEditingWorkout, selectedWorkout, editWorkoutDate, editWorkoutNotes, editWorkoutDetails, db]);
 
   const formatTime = (seconds: number) => {
     const hrs = Math.floor(seconds / 3600);
@@ -266,13 +353,165 @@ export default function MainApp() {
     if (!db) return;
     setSelectedWorkout(workout);
 
+    // Reset edit mode
+    setIsEditingWorkout(false);
+    setEditWorkoutDate("");
+    setEditWorkoutNotes("");
+    setEditWorkoutDetails(null);
+    setEditExpandedExercises(new Set());
+    setEditSelectedExerciseId("");
+
     // Load workout exercises and sets
     const workoutExercises = getWorkoutExercises(db, workout.id);
     const details = workoutExercises.map((we: any) => ({
+      id: we.id,
       exercise: we.exercise,
       sets: getSets(db, we.id),
     }));
     setWorkoutDetails(details);
+  };
+
+  // Edit workout functions
+  const handleStartEditWorkout = () => {
+    if (!selectedWorkout || !workoutDetails) return;
+
+    // Initialize edit state with current values
+    // Format date for datetime-local input (YYYY-MM-DDTHH:mm)
+    if (selectedWorkout.started_at) {
+      const date = new Date(selectedWorkout.started_at);
+      if (!isNaN(date.getTime())) {
+        // Convert to local datetime format for input
+        const year = date.getFullYear();
+        const month = String(date.getMonth() + 1).padStart(2, '0');
+        const day = String(date.getDate()).padStart(2, '0');
+        const hours = String(date.getHours()).padStart(2, '0');
+        const minutes = String(date.getMinutes()).padStart(2, '0');
+        setEditWorkoutDate(`${year}-${month}-${day}T${hours}:${minutes}`);
+      } else {
+        setEditWorkoutDate("");
+      }
+    } else {
+      setEditWorkoutDate("");
+    }
+    setEditWorkoutNotes(selectedWorkout.notes || "");
+
+    // Deep clone the workout details for editing
+    const clonedDetails = workoutDetails.map((detail: any) => ({
+      ...detail,
+      sets: detail.sets.map((s: any) => ({ ...s })),
+    }));
+    setEditWorkoutDetails(clonedDetails);
+    setIsEditingWorkout(true);
+  };
+
+  const handleCancelEditWorkout = () => {
+    setIsEditingWorkout(false);
+    setEditWorkoutDate("");
+    setEditWorkoutNotes("");
+    setEditWorkoutDetails(null);
+    setEditExpandedExercises(new Set());
+    setEditSelectedExerciseId("");
+  };
+
+  const handleDeleteWorkout = async () => {
+    if (!db || !selectedWorkout) return;
+    if (!confirm("Are you sure you want to delete this workout? This action cannot be undone.")) return;
+
+    try {
+      deleteWorkoutSession(db, selectedWorkout.id);
+      saveDatabase();
+
+      // Reload dashboard data
+      const workoutStats = getWorkoutStats(db, "month");
+      setStats(workoutStats);
+      const recent = getRecentWorkoutSessions(db, 5);
+      setRecentWorkouts(recent);
+
+      // Close modal
+      setSelectedWorkout(null);
+      setWorkoutDetails(null);
+      setIsEditingWorkout(false);
+      setEditWorkoutDetails(null);
+    } catch (error) {
+      console.error("Failed to delete workout:", error);
+      alert("Failed to delete workout. Please try again.");
+    }
+  };
+
+  const handleEditAddExercise = () => {
+    if (!editSelectedExerciseId || !editWorkoutDetails) return;
+    const exercise = exercises.find((e) => e.id === Number(editSelectedExerciseId));
+    if (exercise) {
+      setEditWorkoutDetails([
+        ...editWorkoutDetails,
+        { exercise, sets: [] },
+      ]);
+      setEditSelectedExerciseId("");
+      setEditExpandedExercises((prev) => new Set([...prev, editWorkoutDetails.length]));
+    }
+  };
+
+  const handleEditAddSet = (exerciseIndex: number) => {
+    if (!editWorkoutDetails) return;
+    const newDetails = [...editWorkoutDetails];
+    const exercise = newDetails[exerciseIndex];
+    const newSetNumber = exercise.sets.length + 1;
+    const newSet = {
+      set_number: newSetNumber,
+      weight: exercise.sets.length > 0 ? exercise.sets[exercise.sets.length - 1].weight : null,
+      reps: exercise.sets.length > 0 ? exercise.sets[exercise.sets.length - 1].reps : null,
+      duration: null,
+      distance: null,
+      rest_seconds: null,
+      completed: true,
+    };
+    newDetails[exerciseIndex] = {
+      ...exercise,
+      sets: [...exercise.sets, newSet],
+    };
+    setEditWorkoutDetails(newDetails);
+  };
+
+  const handleEditUpdateSet = (exerciseIndex: number, setIndex: number, field: string, value: any) => {
+    if (!editWorkoutDetails) return;
+    const newDetails = [...editWorkoutDetails];
+    const exercise = newDetails[exerciseIndex];
+    let updatedValue = value;
+    if (field === "weight" || field === "reps" || field === "duration" || field === "distance" || field === "rest_seconds") {
+      updatedValue = value === "" ? null : Number(value);
+    }
+
+    const updatedSets = [...exercise.sets];
+    updatedSets[setIndex] = { ...updatedSets[setIndex], [field]: updatedValue };
+    newDetails[exerciseIndex] = {
+      ...exercise,
+      sets: updatedSets,
+    };
+    setEditWorkoutDetails(newDetails);
+  };
+
+  const handleEditRemoveSet = (exerciseIndex: number, setIndex: number) => {
+    if (!editWorkoutDetails) return;
+    const newDetails = [...editWorkoutDetails];
+    const exercise = newDetails[exerciseIndex];
+    const updatedSets = exercise.sets.filter((_: any, i: number) => i !== setIndex);
+    const renumberedSets = updatedSets.map((s: any, i: number) => ({ ...s, set_number: i + 1 }));
+    newDetails[exerciseIndex] = {
+      ...exercise,
+      sets: renumberedSets,
+    };
+    setEditWorkoutDetails(newDetails);
+  };
+
+  const handleEditRemoveExercise = (index: number) => {
+    if (!editWorkoutDetails) return;
+    const newDetails = editWorkoutDetails.filter((_: any, i: number) => i !== index);
+    setEditWorkoutDetails(newDetails);
+    setEditExpandedExercises((prev) => {
+      const newSet = new Set(prev);
+      newSet.delete(index);
+      return newSet;
+    });
   };
 
   const totalCompletedSets = activeWorkout.exercises.reduce(
@@ -544,14 +783,13 @@ export default function MainApp() {
                   <CardContent>
                     <div className="flex gap-3">
                       <div className="flex-1">
-                        <Select value={selectedExerciseId} onChange={(e) => setSelectedExerciseId(e.target.value)}>
-                          <option value="">Select an exercise...</option>
-                          {exercises.map((exercise) => (
-                            <option key={exercise.id} value={exercise.id}>
-                              {exercise.name}
-                            </option>
-                          ))}
-                        </Select>
+                        <SearchableSelect
+                          value={selectedExerciseId}
+                          onChange={(value) => setSelectedExerciseId(value)}
+                          options={exercises.map((e) => ({ value: e.id.toString(), label: e.name }))}
+                          placeholder="Search exercises..."
+                          disabled={!activeWorkout.sessionId}
+                        />
                       </div>
                       <Button onClick={handleAddExercise} disabled={!selectedExerciseId} className="bg-gradient-to-r from-blue-500 to-indigo-600">
                         <Plus className="h-4 w-4 mr-1" />
@@ -907,14 +1145,12 @@ export default function MainApp() {
                   <div className="grid gap-4 md:grid-cols-2">
                     <div>
                       <label className="text-sm font-medium mb-2">Exercise</label>
-                      <Select value={progressExerciseId} onChange={(e) => setProgressExerciseId(e.target.value)}>
-                        <option value="">Select an exercise...</option>
-                        {exercises.map((exercise) => (
-                          <option key={exercise.id} value={exercise.id}>
-                            {exercise.name}
-                          </option>
-                        ))}
-                      </Select>
+                      <SearchableSelect
+                        value={progressExerciseId}
+                        onChange={(value) => setProgressExerciseId(value)}
+                        options={exercises.map((e) => ({ value: e.id.toString(), label: e.name }))}
+                        placeholder="Select an exercise..."
+                      />
                     </div>
                     <div>
                       <label className="text font-medium mb-2">Time Period</label>
@@ -1078,7 +1314,7 @@ export default function MainApp() {
       {selectedWorkout && (
         <div
           className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50"
-          onClick={() => setSelectedWorkout(null)}
+          onClick={() => isEditingWorkout ? undefined : setSelectedWorkout(null)}
         >
           <Card
             className="max-w-2xl w-full max-h-[80vh] overflow-y-auto"
@@ -1086,63 +1322,325 @@ export default function MainApp() {
           >
             <CardHeader>
               <div className="flex items-start justify-between">
-                <div>
-                  <CardTitle className="text-2xl">Workout Details</CardTitle>
-                  <CardDescription>
-                    {selectedWorkout.completed_at
-                      ? new Date(selectedWorkout.completed_at).toLocaleDateString(undefined, {
-                          weekday: "long",
-                          year: "numeric",
-                          month: "long",
-                          day: "numeric",
-                        })
-                      : "In Progress"}
-                  </CardDescription>
+                <div className="flex-1">
+                  <div className="flex items-center gap-2">
+                    <CardTitle className="text-2xl">
+                      {isEditingWorkout ? "Edit Workout" : "Workout Details"}
+                    </CardTitle>
+                    {isEditingWorkout && isEditSaving && (
+                      <span className="text-xs text-muted-foreground">Saving...</span>
+                    )}
+                  </div>
+                  {isEditingWorkout ? (
+                    <div className="mt-2">
+                      <label className="text-xs text-muted-foreground">Date & Time</label>
+                      <Input
+                        type="datetime-local"
+                        value={editWorkoutDate}
+                        onChange={(e) => setEditWorkoutDate(e.target.value)}
+                        className="mt-1"
+                      />
+                    </div>
+                  ) : (
+                    <CardDescription>
+                      {selectedWorkout.completed_at
+                        ? new Date(selectedWorkout.completed_at).toLocaleDateString(undefined, {
+                            weekday: "long",
+                            year: "numeric",
+                            month: "long",
+                            day: "numeric",
+                          })
+                        : "In Progress"}
+                    </CardDescription>
+                  )}
                 </div>
-                <Button variant="ghost" size="icon" onClick={() => setSelectedWorkout(null)}>
-                  <X className="h-5 w-5" />
-                </Button>
+                <div className="flex items-center gap-2">
+                  {!isEditingWorkout && (
+                    <Button variant="ghost" size="icon" onClick={handleStartEditWorkout}>
+                      <Edit className="h-5 w-5" />
+                    </Button>
+                  )}
+                  {isEditingWorkout && (
+                    <Button variant="ghost" size="icon" onClick={handleCancelEditWorkout}>
+                      <Check className="h-5 w-5" />
+                    </Button>
+                  )}
+                  <Button variant="ghost" size="icon" onClick={() => setSelectedWorkout(null)}>
+                    <X className="h-5 w-5" />
+                  </Button>
+                </div>
               </div>
             </CardHeader>
             <CardContent className="space-y-6">
-              {selectedWorkout.notes && (
+              {/* Notes */}
+              {isEditingWorkout ? (
                 <div>
-                  <h3 className="font-semibold mb-2">Notes</h3>
-                  <p className="text-sm text-muted-foreground">{selectedWorkout.notes}</p>
-                </div>
-              )}
-
-              {workoutDetails && workoutDetails.length > 0 ? (
-                <div className="space-y-4">
-                  <h3 className="font-semibold">Exercises</h3>
-                  {workoutDetails.map((detail: any, index: number) => (
-                    <div key={index} className="border rounded-lg p-4">
-                      <h4 className="font-medium mb-2">{detail.exercise.name}</h4>
-                      {detail.sets.length > 0 ? (
-                        <div className="space-y-2">
-                          <div className="grid grid-cols-4 gap-2 text-xs text-muted-foreground pb-2 border-b">
-                            <div>Set</div>
-                            <div>Weight</div>
-                            <div>Reps</div>
-                            <div>Rest</div>
-                          </div>
-                          {detail.sets.map((set: any, setIndex: number) => (
-                            <div key={setIndex} className="grid grid-cols-4 gap-2 text-sm">
-                              <div>{set.set_number}</div>
-                              <div>{set.weight ? `${set.weight} lbs` : "-"}</div>
-                              <div>{set.reps || "-"}</div>
-                              <div>{set.rest_seconds ? `${set.rest_seconds}s` : "-"}</div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="text-sm text-muted-foreground">No sets logged</p>
-                      )}
-                    </div>
-                  ))}
+                  <label className="text-sm font-medium mb-2">Notes</label>
+                  <textarea
+                    className="w-full min-h-[80px] rounded-md border border-slate-200 dark:border-slate-700 bg-background px-3 py-2 text-sm resize-none"
+                    placeholder="Add any notes about this workout..."
+                    value={editWorkoutNotes}
+                    onChange={(e) => setEditWorkoutNotes(e.target.value)}
+                  />
                 </div>
               ) : (
-                <p className="text-sm text-muted-foreground">No exercises recorded for this workout.</p>
+                selectedWorkout.notes && (
+                  <div>
+                    <h3 className="font-semibold mb-2">Notes</h3>
+                    <p className="text-sm text-muted-foreground">{selectedWorkout.notes}</p>
+                  </div>
+                )
+              )}
+
+              {/* Add Exercise (edit mode only) */}
+              {isEditingWorkout && (
+                <Card>
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base">Add Exercise</CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="flex gap-3">
+                      <div className="flex-1">
+                        <SearchableSelect
+                          value={editSelectedExerciseId}
+                          onChange={(value) => setEditSelectedExerciseId(value)}
+                          options={exercises.map((e) => ({ value: e.id.toString(), label: e.name }))}
+                          placeholder="Search exercises..."
+                        />
+                      </div>
+                      <Button onClick={handleEditAddExercise} disabled={!editSelectedExerciseId}>
+                        <Plus className="h-4 w-4 mr-1" />
+                        Add
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Exercises */}
+              {(isEditingWorkout ? editWorkoutDetails : workoutDetails) &&
+                (isEditingWorkout ? editWorkoutDetails : workoutDetails).length > 0 ? (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-semibold">Exercises</h3>
+                  </div>
+                  {(isEditingWorkout ? editWorkoutDetails : workoutDetails).map((detail: any, index: number) => {
+                    const isExpanded = editExpandedExercises.has(index);
+                    const exercise = detail.exercise;
+                    const isCardio = exercise?.category === "cardio";
+
+                    return (
+                      <Card key={index} className="overflow-hidden">
+                        <div
+                          className="p-4 flex items-center justify-between cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                          onClick={() => {
+                            if (!isEditingWorkout) return;
+                            setEditExpandedExercises((prev) => {
+                              const newSet = new Set(prev);
+                              if (newSet.has(index)) {
+                                newSet.delete(index);
+                              } else {
+                                newSet.add(index);
+                              }
+                              return newSet;
+                            });
+                          }}
+                        >
+                          <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-bold">
+                              {index + 1}
+                            </div>
+                            <div className="flex-1">
+                              <h4 className="font-semibold">{exercise.name}</h4>
+                              <p className="text-sm text-muted-foreground capitalize">
+                                {exercise.category} • {exercise.muscle_group?.replace("_", " ")}
+                              </p>
+                            </div>
+                            {isEditingWorkout && (
+                              <>
+                                <div className="text-sm text-muted-foreground mr-4">
+                                  {detail.sets.length} sets
+                                </div>
+                                {isExpanded ? (
+                                  <ChevronUp className="h-5 w-5" />
+                                ) : (
+                                  <ChevronDown className="h-5 w-5" />
+                                )}
+                              </>
+                            )}
+                          </div>
+                          {isEditingWorkout && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleEditRemoveExercise(index);
+                              }}
+                              className="text-destructive hover:text-destructive ml-2"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          )}
+                        </div>
+
+                        {isEditingWorkout && isExpanded ? (
+                          <div className="p-4 pt-0 space-y-4 border-t">
+                            {/* Sets */}
+                            <div className="space-y-2">
+                              {detail.sets.map((setData: any, setIndex: number) => (
+                                <div
+                                  key={setIndex}
+                                  className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50"
+                                >
+                                  <div className="w-8 text-center font-medium text-muted-foreground">
+                                    {setData.set_number}
+                                  </div>
+
+                                  {isCardio ? (
+                                    <>
+                                      <div className="flex-1">
+                                        <div className="grid grid-cols-2 gap-2">
+                                          <div>
+                                            <label className="text-xs text-muted-foreground mb-1">Duration (sec)</label>
+                                            <Input
+                                              type="number"
+                                              value={setData.duration || ""}
+                                              onChange={(e) => handleEditUpdateSet(index, setIndex, "duration", e.target.value)}
+                                              placeholder="0"
+                                            />
+                                          </div>
+                                          <div>
+                                            <label className="text-xs text-muted-foreground mb-1">Distance (mi)</label>
+                                            <Input
+                                              type="number"
+                                              step="0.01"
+                                              value={setData.distance || ""}
+                                              onChange={(e) => handleEditUpdateSet(index, setIndex, "distance", e.target.value)}
+                                              placeholder="0"
+                                            />
+                                          </div>
+                                        </div>
+                                      </div>
+                                      <div className="w-16">
+                                        <label className="text-xs text-muted-foreground mb-1">Rest (s)</label>
+                                        <Input
+                                          type="number"
+                                          value={setData.rest_seconds || ""}
+                                          onChange={(e) => handleEditUpdateSet(index, setIndex, "rest_seconds", e.target.value)}
+                                          placeholder="60"
+                                        />
+                                      </div>
+                                      <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={() => handleEditRemoveSet(index, setIndex)}
+                                        className="text-destructive hover:text-destructive"
+                                      >
+                                        <Trash2 className="h-4 w-4" />
+                                      </Button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <div className="flex-1">
+                                        <div className="grid grid-cols-3 gap-2">
+                                          <div>
+                                            <label className="text-xs text-muted-foreground mb-1">Weight (lbs)</label>
+                                            <Input
+                                              type="number"
+                                              value={setData.weight || ""}
+                                              onChange={(e) => handleEditUpdateSet(index, setIndex, "weight", e.target.value)}
+                                              placeholder="0"
+                                            />
+                                          </div>
+                                          <div>
+                                            <label className="text-xs text-muted-foreground mb-1">Reps</label>
+                                            <Input
+                                              type="number"
+                                              value={setData.reps || ""}
+                                              onChange={(e) => handleEditUpdateSet(index, setIndex, "reps", e.target.value)}
+                                              placeholder="0"
+                                            />
+                                          </div>
+                                          <div>
+                                            <label className="text-xs text-muted-foreground mb-1">Rest (s)</label>
+                                            <Input
+                                              type="number"
+                                              value={setData.rest_seconds || ""}
+                                              onChange={(e) => handleEditUpdateSet(index, setIndex, "rest_seconds", e.target.value)}
+                                              placeholder="60"
+                                            />
+                                          </div>
+                                        </div>
+                                      </div>
+                                      <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={() => handleEditRemoveSet(index, setIndex)}
+                                        className="text-destructive hover:text-destructive"
+                                      >
+                                        <Trash2 className="h-4 w-4" />
+                                      </Button>
+                                    </>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+
+                            {/* Add Set Button */}
+                            <Button
+                              variant="outline"
+                              onClick={() => handleEditAddSet(index)}
+                              className="w-full"
+                            >
+                              <Plus className="h-4 w-4 mr-2" />
+                              Add Set
+                            </Button>
+                          </div>
+                        ) : !isEditingWorkout ? (
+                          <div className="px-4 pb-4">
+                            {detail.sets.length > 0 ? (
+                              <div className="space-y-2">
+                                <div className="grid grid-cols-4 gap-2 text-xs text-muted-foreground pb-2 border-b">
+                                  <div>Set</div>
+                                  <div>Weight</div>
+                                  <div>Reps</div>
+                                  <div>Rest</div>
+                                </div>
+                                {detail.sets.map((set: any, setIndex: number) => (
+                                  <div key={setIndex} className="grid grid-cols-4 gap-2 text-sm">
+                                    <div>{set.set_number}</div>
+                                    <div>{set.weight ? `${set.weight} lbs` : "-"}</div>
+                                    <div>{set.reps || "-"}</div>
+                                    <div>{set.rest_seconds ? `${set.rest_seconds}s` : "-"}</div>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-sm text-muted-foreground">No sets logged</p>
+                            )}
+                          </div>
+                        ) : null}
+                      </Card>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  {isEditingWorkout ? "No exercises added yet. Add exercises above." : "No exercises recorded for this workout."}
+                </p>
+              )}
+
+              {/* Delete Workout Button (edit mode only) */}
+              {isEditingWorkout && (
+                <Button
+                  variant="destructive"
+                  onClick={handleDeleteWorkout}
+                  className="w-full"
+                >
+                  <Trash2 className="h-4 w-4 mr-2" />
+                  Delete Workout
+                </Button>
               )}
             </CardContent>
           </Card>

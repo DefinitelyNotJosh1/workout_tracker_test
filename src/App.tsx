@@ -18,6 +18,7 @@ function App() {
         setDb(db);
 
         await seedDatabase(db);
+        saveDatabase(); // Save after seeding to persist new exercises
 
         const exercises = getExercises(db);
         setExercises(exercises);
